@@ -1,0 +1,22 @@
+# Chapter 12 of the wider story, before the pooler: the copies in the cluster connect to the database themselves,
+# each with its own pool of up to ten connections. No telemetry and no event log in these runs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tickets-config
+data:
+  DATABASE_URL: postgresql://tickets@db/tickets
+  DB_POOL: "10"
+  CART_STORE: db
+  CACHE_URL: redis://cache:6379/0
+  SEATMAP_TTL: "2"
+  TICKETS: queue
+  IDEMPOTENT_MAIL: "on"
+  SALES_FEED: "off"
+  QUEUE_URL: amqp://tickets:tickets@queue/
+  LOG_SERVERS: log:9092
+  PAYMENTS_URL: http://payments:9000
+  MAIL_URL: http://mail:9000
+  TELEMETRY: "off"
+  TRACES_URL: http://jaeger:4318/v1/traces
+  TRACE_SHARE: "0.1"

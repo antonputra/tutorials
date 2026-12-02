@@ -1,0 +1,277 @@
+# Stage 7: AI agents on the ticket seller's platform (chapters 22, 23 and 24).
+#
+# A Compose project of its own, "agents", so that nothing here touches the lab's main project (stages 4 and 5):
+#   docker compose -f compose.agents.yaml up -d <service>...
+# Its own copy of the parts the agents touch: the selling database and its standby, the queue and one worker,
+# the two stand-ins, one copy of the app. Then the agents' own parts: the support team's database, Qdrant, Ollama,
+# the scripted stand-in for a model, the fraud team's agent, and a desk to run the steps in.
+# Every service is a "machine" with one CPU, as in compose.yaml. Only the app is published, on 127.0.0.1:8092.
+# The fraud team's agent also joins stage 6's network, to read its graph (stage 6's s6-graph, read only).
+# Images: tickets:agents is the lab's app/ built by stage 7; agents-desk:lab is agents/; agents-standin:lab the
+# stand-ins (the lab's standins/standin.py with a key on refunds, agents/cardco/).
+
+name: agents
+
+x-machine: &machine
+  cpus: 1.0
+  restart: "no"
+
+x-app: &app
+  <<: *machine
+  image: tickets:agents
+  pull_policy: never
+  mem_limit: 512m
+  ulimits:
+    nofile: 65536
+  environment: &app-env
+    DATABASE_URL: postgresql://tickets@ag-db/tickets
+    DB_POOL: 10
+    CART_STORE: db
+    # Today's path (stage7b, 860 to 879): the ticket is a job on the queue, and the worker emails it with a key.
+    # The first inbox (801 to 818) was made with AG_TICKETS=inline AG_IDEMPOTENT_MAIL=off: the ticket inside the purchase.
+    TICKETS: ${AG_TICKETS:-queue}
+    SALES_FEED: "off"
+    QUEUE_URL: amqp://tickets:tickets@ag-queue/
+    PAYMENTS_URL: http://ag-payments:9000
+    MAIL_URL: http://ag-mail:9000
+    MAIL_TIMEOUT: 5
+    IDEMPOTENT_MAIL: ${AG_IDEMPOTENT_MAIL:-on}
+    TELEMETRY: "off"
+
+x-desk: &desk
+  <<: *machine
+  image: agents-desk:lab
+  pull_policy: never
+  environment: &desk-env
+    # The model. The scripted stand-in speaks the OpenAI-compatible Chat Completions API. A free local model on
+    # Ollama changes these three values: http://ag-ollama:11434/v1, the model's name, any key.
+    MODEL_BASE_URL: ${MODEL_BASE_URL:-http://ag-model:8080/v1}
+    MODEL_NAME: ${MODEL_NAME:-scripted-1}
+    MODEL_API_KEY: ${MODEL_API_KEY:-not-a-key}
+    FAKE_MODEL_CONTROL: ${FAKE_MODEL_CONTROL-http://ag-model:8080/control}
+    # The platform's parts the support agent's tools use. Orders are read on the standby, as the support_agent role.
+    ORDERS_URL: postgresql://support_agent@ag-db-standby/tickets
+    QUEUE_URL: amqp://tickets:tickets@ag-queue/
+    PAYMENTS_URL: http://ag-payments:9000
+    REFUND_TIMEOUT: ${REFUND_TIMEOUT:-2}
+    REFUND_KEY: ${REFUND_KEY:-on}
+    FRAUD_AGENT_URL: http://ag-fraud:8000
+    SUPPORT_DB_URL: postgresql://postgres@ag-support-db/support
+    QDRANT_URL: http://ag-qdrant:6333
+    EMBEDDING_URL: http://ag-ollama:11434
+    EMBEDDING_MODEL: nomic-embed-text
+    GRAPH_URL: bolt://s6-graph:7687
+    # Only for the scripts that make the incident's emails and check them: the main database, never the agent's.
+    TICKETS_ADMIN_URL: postgresql://tickets@ag-db/tickets
+
+services:
+  # The selling database, a copy for this stage: the lab's own schema and seed, and the support agent's role.
+  ag-db:
+    <<: *machine
+    image: postgres:19.0
+    mem_limit: 1g
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_DB: tickets
+      POSTGRES_HOST_AUTH_METHOD: trust
+      TZ: America/New_York
+    command: >
+      postgres -c shared_buffers=256MB -c max_connections=100
+      -c shared_preload_libraries=pg_stat_statements -c wal_level=replica
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/03-replication.sh:/docker-entrypoint-initdb.d/03-replication.sh:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./agents/sql/10-support-role.sql:/docker-entrypoint-initdb.d/10-support-role.sql:ro
+      - ./db:/lab-db:ro
+      - ag-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U tickets -d tickets -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Its standby: copies every change of ag-db a moment later. The support agent reads orders here.
+  ag-db-standby:
+    <<: *machine
+    image: postgres:19.0
+    mem_limit: 1g
+    shm_size: 256m
+    user: postgres
+    environment:
+      TZ: America/New_York
+    command: >
+      bash -c 'if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+      pg_basebackup -h ag-db -U tickets -D "$$PGDATA" -R -X stream -c fast && chmod 700 "$$PGDATA"; fi;
+      exec postgres -c shared_buffers=256MB -c max_connections=100 -c hot_standby=on
+      -c shared_preload_libraries=pg_stat_statements'
+    volumes:
+      - ag-db-standby:/var/lib/postgresql
+    depends_on:
+      ag-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # The job queue, and one worker that takes ticket jobs from it.
+  ag-queue:
+    <<: *machine
+    image: rabbitmq:4.4.1-management
+    mem_limit: 512m
+    hostname: ag-queue
+    environment:
+      RABBITMQ_DEFAULT_USER: tickets
+      RABBITMQ_DEFAULT_PASS: tickets
+    volumes:
+      - ag-queue:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  ag-worker:
+    <<: *app
+    command: python -m tickets.worker
+    environment:
+      <<: *app-env
+      MAIL_TIMEOUT: 2
+      IDEMPOTENT_MAIL: "on"           # a ticket sent again by a job carries the key ticket-<order>
+    depends_on:
+      ag-db:
+        condition: service_healthy
+      ag-queue:
+        condition: service_healthy
+
+  # One copy of the app, for the incident's sale.
+  ag-app:
+    <<: *app
+    hostname: ag-app
+    ports:
+      - "127.0.0.1:8092:8000"
+    depends_on:
+      ag-db:
+        condition: service_healthy
+
+  # The two outside companies, as stand-ins.
+  ag-payments:
+    <<: *machine
+    image: agents-standin:lab
+    build:
+      context: .
+      dockerfile: agents/cardco/Dockerfile
+    pull_policy: never
+    mem_limit: 256m
+    environment:
+      ROLE: payments
+      REFUND_SECONDS: ${REFUND_SECONDS:-0.03}
+  ag-mail:
+    <<: *machine
+    image: agents-standin:lab
+    pull_policy: never
+    mem_limit: 256m
+    environment:
+      ROLE: mail
+
+  # The support team's own database: emails, refunds waiting for a person, help articles, the agent's saved steps.
+  ag-support-db:
+    <<: *machine
+    image: postgres:19.0
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: support
+      POSTGRES_HOST_AUTH_METHOD: trust
+      TZ: America/New_York
+    volumes:
+      - ./agents/sql/support.sql:/docker-entrypoint-initdb.d/01-support.sql:ro
+      - ag-support-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U postgres -d support -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # The vector database. No port is published: it has no authentication by default.
+  ag-qdrant:
+    <<: *machine
+    image: qdrant/qdrant:v1.20.2
+    mem_limit: 512m
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - ag-qdrant:/qdrant/storage
+
+  # Ollama: the embedding model, and for the short run a free local chat model. Not one of the story's machines:
+  # it gets OLLAMA_CPUS and OLLAMA_MEM, said in each capture that uses it.
+  ag-ollama:
+    image: ollama/ollama:0.40.18
+    restart: "no"
+    cpus: ${OLLAMA_CPUS:-2}
+    mem_limit: ${OLLAMA_MEM:-1g}
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_NUM_PARALLEL: 1
+    volumes:
+      - ag-ollama:/root/.ollama
+
+  # The scripted stand-in for a model: a few rules, not a model. Every request it gets is written to /logs.
+  ag-model:
+    <<: *desk
+    mem_limit: 256m
+    command: ["python", "-m", "desk.fake_model.server"]
+    environment:
+      LOG_DIR: /logs
+    volumes:
+      - ag-modellog:/logs
+      - ./agents:/agents:ro
+
+  # The fraud team's agent: its own program, its own agent card, reached over A2A. It reads stage 6's graph.
+  ag-fraud:
+    <<: *desk
+    mem_limit: 512m
+    command: ["uvicorn", "desk.fraud_service:app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "warning"]
+    environment:
+      <<: *desk-env
+      FRAUD_SELF_URL: http://ag-fraud:8000
+      # A pause after the task turns "working", so a slow poller sees that state too (0 by default; tuning, stated).
+      FRAUD_A2A_SECONDS: ${FRAUD_A2A_SECONDS:-0}
+    volumes:
+      - ./agents:/agents:ro
+    networks: [default, graph]
+
+  # Where the steps run: the support agent, the email maker, the person who approves, the checks.
+  ag-desk:
+    <<: *desk
+    mem_limit: 1g
+    init: true
+    command: ["sleep", "infinity"]
+    volumes:
+      - ag-modellog:/logs:ro
+      - ./agents:/agents:ro
+
+  # The crowd, for the incident's sale: k6 with the lab's own load/sale.js. Run on demand.
+  ag-crowd:
+    image: grafana/k6:2.4.0
+    profiles: [tools]
+    volumes:
+      - ./load:/load:ro
+    environment:
+      BASE: http://ag-app:8000
+
+networks:
+  graph:
+    name: stage6_default
+    external: true
+
+volumes:
+  ag-db:
+  ag-db-standby:
+  ag-queue:
+  ag-support-db:
+  ag-qdrant:
+  ag-ollama:
+  ag-modellog:

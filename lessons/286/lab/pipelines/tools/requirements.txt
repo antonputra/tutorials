@@ -1,0 +1,4 @@
+# Stage 5's scripts: each library at one exact version.
+psycopg[binary]==3.3.9
+httpx==0.28.1
+aiokafka==0.15.0

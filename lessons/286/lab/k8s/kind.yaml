@@ -1,0 +1,10 @@
+# The cluster: one machine that decides (the control plane) and three machines that run the app's copies.
+# Each "machine" is a container on this computer.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: tickets
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+  - role: worker

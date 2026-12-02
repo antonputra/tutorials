@@ -1,0 +1,8 @@
+#!/bin/bash
+# Git runs this after every push to the team's repository. It starts the pipeline for the pushed commit.
+while read -r old new ref; do
+  [ "$ref" = "refs/heads/main" ] || continue
+  unset GIT_DIR
+  cd "LAB_DIR" && docker compose -f compose.yaml -f compose.kube.yaml --profile tools run --rm -T kube \
+    bash pipeline/run.sh "$new" 2>&1 | grep --line-buffered -vE " Container | Network "
+done

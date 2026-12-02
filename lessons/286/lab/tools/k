@@ -1,0 +1,4 @@
+#!/bin/bash
+# k <kubectl arguments>: kubectl from the lab's tools image, on the cluster's network. No install needed.
+cd "$(dirname "$0")/.."
+exec docker compose -f compose.yaml -f compose.kube.yaml --profile tools run --rm -T kube kubectl "$@"

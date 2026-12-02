@@ -1,0 +1,4 @@
+#!/bin/bash
+# kube <command...>: any command in the lab's tools image (kind, kubectl, git, docker), on the cluster's network.
+cd "$(dirname "$0")/.."
+exec docker compose -f compose.yaml -f compose.kube.yaml --profile tools run --rm -T kube "$@"

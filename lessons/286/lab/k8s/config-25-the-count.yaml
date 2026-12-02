@@ -1,0 +1,24 @@
+# Chapter 25 of the wider story, the count: the copies in the cluster keep the seats and the orders on the four
+# shards, and reach every database through PgBouncer (pooler/pgbouncer.ini names the shards). Everything else is
+# stage 3's k8s/config.yaml: the cart in the database, the cache, the queue, the event log, telemetry.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tickets-config
+data:
+  DATABASE_URL: postgresql://tickets@pooler:6432/tickets
+  SHARD_URLS: postgresql://tickets@pooler:6432/shard0,postgresql://tickets@pooler:6432/shard1,postgresql://tickets@pooler:6432/shard2,postgresql://tickets@pooler:6432/shard3
+  DB_POOL: "10"
+  CART_STORE: db
+  CACHE_URL: redis://cache:6379/0
+  SEATMAP_TTL: "2"
+  TICKETS: queue
+  IDEMPOTENT_MAIL: "on"
+  SALES_FEED: log
+  QUEUE_URL: amqp://tickets:tickets@queue/
+  LOG_SERVERS: log:9092
+  PAYMENTS_URL: http://payments:9000
+  MAIL_URL: http://mail:9000
+  TELEMETRY: "on"
+  TRACES_URL: http://jaeger:4318/v1/traces
+  TRACE_SHARE: "0.1"

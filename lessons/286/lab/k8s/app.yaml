@@ -1,0 +1,73 @@
+# What we ask Kubernetes for: four copies of the app, three workers, and one door to the copies.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tickets
+spec:
+  replicas: 4
+  selector:
+    matchLabels: {app: tickets}
+  template:
+    metadata:
+      labels: {app: tickets}
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: app
+          image: tickets:2.0
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: {name: tickets-config}
+          env:
+            - name: COPY_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          readinessProbe:               # a copy gets buyers only while this answers
+            httpGet: {path: /healthz, port: 8000}
+            periodSeconds: 2
+          lifecycle:
+            preStop:                    # a copy that is going away finishes what it has first
+              exec: {command: ["sleep", "5"]}
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: worker}
+  template:
+    metadata:
+      labels: {app: worker}
+    spec:
+      containers:
+        - name: worker
+          image: tickets:2.0
+          command: ["python", "-m", "tickets.worker"]
+          envFrom:
+            - configMapRef: {name: tickets-config}
+          env:
+            - name: COPY_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: MAIL_TIMEOUT
+              value: "2"
+          resources:
+            requests: {cpu: 100m, memory: 96Mi}
+            limits: {cpu: "1", memory: 512Mi}
+---
+# The door: port 30080 on every machine of the cluster leads to one of the copies.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tickets
+spec:
+  type: NodePort
+  selector: {app: tickets}
+  ports:
+    - port: 80
+      targetPort: 8000
+      nodePort: 30080

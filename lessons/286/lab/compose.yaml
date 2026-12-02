@@ -1,0 +1,343 @@
+# The ticket seller's backend, one part at a time.
+#
+# Every service here stands for a machine of its own, and every machine is small: one CPU.
+# The app's behavior is set by a few switches (CART_STORE, CACHE_URL, TICKETS, SALES_FEED),
+# and the parts that are not needed yet stay off until their profile is named.
+
+name: tickets
+
+x-machine: &machine
+  cpus: 1.0
+  restart: "no"
+
+x-app: &app
+  <<: *machine
+  image: tickets:lab
+  build: ./app
+  mem_limit: 512m
+  ulimits:
+    nofile: ${APP_NOFILE:-65536}     # how many files, and so connections, a copy may hold open. A program's usual default is 1024
+  environment: &app-env
+    DATABASE_URL: postgresql://tickets@${DB_HOST:-db}/tickets
+    DB_POOL: ${DB_POOL:-10}
+    REPLICA_URL: ${REPLICA_URL:-}        # a read replica for the read-only pages. Empty: the main database answers them
+    SHARD_URLS: ${SHARD_URLS:-}          # shards: seats and orders split over several databases, by event. Empty: one database
+    CART_STORE: ${CART_STORE:-memory}
+    CACHE_URL: ${CACHE_URL:-}
+    SEATMAP_TTL: ${SEATMAP_TTL:-2}
+    TICKETS: ${TICKETS:-inline}
+    SALES_FEED: ${SALES_FEED:-off}
+    QUEUE_URL: amqp://tickets:tickets@queue/
+    LOG_SERVERS: log:9092
+    PAYMENTS_URL: http://payments:9000
+    MAIL_URL: http://mail:9000
+    MAIL_TIMEOUT: ${MAIL_TIMEOUT:-5}
+    IDEMPOTENT_MAIL: ${IDEMPOTENT_MAIL:-off}
+    TELEMETRY: ${TELEMETRY:-off}
+  depends_on: &app-needs
+    db:
+      condition: service_healthy
+    cache:
+      condition: service_started
+      required: false
+    queue:
+      condition: service_healthy
+      required: false
+    log:
+      condition: service_healthy
+      required: false
+
+# A shard: one more database like the main one, with the seats and the orders of its own events only
+# (db/init/05-shard.sh). DB_CPUS sizes the main database and the shards alike; it is one CPU unless a step says less.
+x-shard: &shard
+  <<: *machine
+  image: postgres:19.0
+  profiles: [shards]
+  cpus: ${DB_CPUS:-1.0}
+  mem_limit: 1g
+  shm_size: 256m
+  command: >
+    postgres -c shared_buffers=256MB -c max_connections=100
+    -c shared_preload_libraries=pg_stat_statements
+  volumes:
+    - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+    - ./db/init/05-shard.sh:/docker-entrypoint-initdb.d/05-shard.sh:ro
+    - ./db:/lab-db:ro
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -q -U tickets -d tickets -h 127.0.0.1"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+x-shard-env: &shard-env
+  POSTGRES_USER: tickets
+  POSTGRES_DB: tickets
+  POSTGRES_HOST_AUTH_METHOD: trust
+  TZ: America/New_York
+  SHARDS: ${SHARDS:-4}
+
+services:
+  # The load balancer: the one address buyers reach.
+  lb:
+    <<: *machine
+    image: haproxy:3.4.8
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:8080:8080"     # the site
+      - "127.0.0.1:8404:8404"     # the load balancer's own numbers
+    volumes:
+      - ./haproxy/${LB_CONFIG:-check}.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      app1:
+        condition: service_started
+        required: false
+      app2:
+        condition: service_started
+        required: false
+      app3:
+        condition: service_started
+        required: false
+      app4:
+        condition: service_started
+        required: false
+
+  # Two copies of the app. (In stage 3 the copies run in Kubernetes, and these two stay off.)
+  app1:
+    <<: *app
+    profiles: [copies]
+    hostname: app1
+  app2:
+    <<: *app
+    profiles: [copies]
+    hostname: app2
+  # Two more copies for stage 4's tour sale, behind haproxy/check4.cfg (LB_CONFIG=check4).
+  app3:
+    <<: *app
+    profiles: [copies4]
+    hostname: app3
+  app4:
+    <<: *app
+    profiles: [copies4]
+    hostname: app4
+
+  # The database, on a machine of its own.
+  db:
+    <<: *machine
+    cpus: ${DB_CPUS:-1.0}
+    image: postgres:19.0
+    mem_limit: 1g
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_DB: tickets
+      POSTGRES_HOST_AUTH_METHOD: trust
+      TZ: America/New_York
+    command: >
+      postgres -c shared_buffers=256MB -c max_connections=100
+      -c shared_preload_libraries=pg_stat_statements
+      -c wal_level=replica -c archive_mode=on
+      -c archive_command='test ! -f /backups/wal/%f && cp %p /backups/wal/%f'
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/03-replication.sh:/docker-entrypoint-initdb.d/03-replication.sh:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./db:/lab-db:ro
+      - backups:/backups
+    depends_on:
+      backups-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U tickets -d tickets -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # The place backups go. In real life this is storage far from the database.
+  backups-init:
+    image: postgres:19.0
+    user: root
+    command: bash -c "mkdir -p /backups/wal /backups/base && chown -R postgres:postgres /backups"
+    volumes:
+      - backups:/backups
+    restart: "no"
+
+  # A standby: a second database that copies every change of the first, a moment later.
+  db-standby:
+    <<: *machine
+    image: postgres:19.0
+    profiles: [standby]
+    mem_limit: 1g
+    shm_size: 256m
+    user: postgres
+    environment:
+      TZ: America/New_York
+    command: >
+      bash -c 'if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+      pg_basebackup -h db -U tickets -D "$$PGDATA" -R -X stream -c fast && chmod 700 "$$PGDATA"; fi;
+      exec postgres -c shared_buffers=256MB -c max_connections=100 -c hot_standby=on'
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # The connection pooler (stage 4): the copies connect to it, and it keeps a few connections to the database.
+  pooler:
+    <<: *machine
+    build: ./pooler
+    image: tickets-pooler:lab
+    profiles: [pooler]
+    mem_limit: 256m
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Four shards (stage 4): the seats and the orders split over four databases, by event.
+  shard0:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 0}
+  shard1:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 1}
+  shard2:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 2}
+  shard3:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 3}
+
+  # A database rebuilt from the backups: last night's copy, plus every change since, up to a chosen moment.
+  db-restore:
+    <<: *machine
+    image: postgres:19.0
+    profiles: [restore]
+    mem_limit: 1g
+    shm_size: 256m
+    user: postgres
+    environment:
+      TZ: America/New_York
+      RECOVER_TO: ${RECOVER_TO:-}
+    command: >
+      bash -c 'mkdir -p "$$PGDATA" && cp -a /backups/base/night/. "$$PGDATA"/ && chmod 700 "$$PGDATA"
+      && touch "$$PGDATA/recovery.signal"
+      && exec postgres -c archive_mode=off -c restore_command="cp /backups/wal/%f %p"
+      -c recovery_target_time="$$RECOVER_TO" -c recovery_target_inclusive=false -c recovery_target_action=promote'
+    volumes:
+      - backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  # The two outside companies, as stand-ins.
+  payments:
+    <<: *machine
+    build: ./standins
+    image: tickets-standin:lab
+    mem_limit: 256m
+    environment:
+      ROLE: payments
+  mail:
+    <<: *machine
+    build: ./standins
+    image: tickets-standin:lab
+    mem_limit: 256m
+    environment:
+      ROLE: mail
+      OUT_DIR: /out
+    volumes:
+      - tickets-out:/out          # the last 20 tickets, as PDFs: docker compose cp mail:/out/ticket-1.pdf .
+
+  # The cache.
+  cache:
+    <<: *machine
+    image: redis:8.12.0
+    profiles: [cache]
+    mem_limit: 256m
+    command: redis-server --save "" --appendonly no
+
+  # The job queue, and a worker that takes jobs from it.
+  queue:
+    <<: *machine
+    image: rabbitmq:4.4.1-management
+    profiles: [queue]
+    mem_limit: 512m
+    hostname: queue
+    environment:
+      RABBITMQ_DEFAULT_USER: tickets
+      RABBITMQ_DEFAULT_PASS: tickets
+    ports:
+      - "127.0.0.1:15672:15672"   # the queue's own page (tickets / tickets)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  worker:
+    <<: *app
+    profiles: [queue]
+    command: python -m tickets.worker
+    environment:
+      <<: *app-env
+      MAIL_TIMEOUT: 2
+    deploy:
+      replicas: ${WORKERS:-1}
+
+  # The event log.
+  log:
+    <<: *machine
+    image: apache/kafka:4.4.0
+    profiles: [log]
+    mem_limit: 1g
+    hostname: log
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://log:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@log:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  # Two more programs that want to hear about every sale.
+  report:
+    <<: *app
+    profiles: [readers]
+    hostname: report
+    command: python -m tickets.reader report
+  fraud:
+    <<: *app
+    profiles: [readers]
+    hostname: fraud
+    command: python -m tickets.reader fraud
+
+  # The crowd: k6, run on demand.  docker compose run --rm crowd run /load/sale.js
+  crowd:
+    image: grafana/k6:2.4.0
+    profiles: [tools]
+    volumes:
+      - ./load:/load:ro
+    environment:
+      BASE: http://lb:8080
+
+volumes:
+  backups:
+  tickets-out:

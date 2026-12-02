@@ -1,0 +1,39 @@
+# One copy of a new version, started beside the real ones so the pipeline can try it before it ships.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tickets-try
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: tickets-try}
+  template:
+    metadata:
+      labels: {app: tickets-try}
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: app
+          image: tickets:2.0
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: {name: tickets-config}
+          env:
+            - name: COPY_NAME
+              value: try
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+            periodSeconds: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tickets-try
+spec:
+  type: NodePort
+  selector: {app: tickets-try}
+  ports:
+    - port: 80
+      targetPort: 8000
+      nodePort: 30081
