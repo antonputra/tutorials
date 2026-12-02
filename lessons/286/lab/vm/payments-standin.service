@@ -1,0 +1,13 @@
+[Unit]
+Description=Stand-in for the payments company (not a real service)
+After=network-online.target
+
+[Service]
+User=tickets
+WorkingDirectory=/opt/tickets/standins
+Environment=ROLE=payments
+ExecStart=/usr/bin/python3 -m uvicorn standin:app --host 127.0.0.1 --port 9001 --no-access-log
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

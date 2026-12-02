@@ -1,0 +1,16 @@
+[Unit]
+Description=The ticket seller's app (one copy)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=tickets
+WorkingDirectory=/opt/tickets/app
+Environment=COPY_NAME=server-1
+ExecStart=/usr/bin/python3 -m uvicorn tickets.main:app --host 0.0.0.0 --port 80 --no-access-log
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

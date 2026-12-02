@@ -1,0 +1,14 @@
+# The app's libraries, each at one exact version: the image carries these, wherever it runs.
+fastapi==0.165.0
+uvicorn==0.54.0
+psycopg[binary,pool]==3.3.9
+httpx==0.28.1
+fpdf2==2.9.0
+redis==8.2.0
+aio-pika==10.2.3
+aiokafka==0.15.0
+prometheus-client==0.26.0
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-instrumentation-psycopg==0.66b2
+opentelemetry-instrumentation-httpx==0.66b2

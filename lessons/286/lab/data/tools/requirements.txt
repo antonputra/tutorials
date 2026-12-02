@@ -1,0 +1,7 @@
+# Stage 6's scripts: each library at one exact version.
+fastapi==0.165.0
+uvicorn==0.54.0
+psycopg[binary]==3.3.9
+pymongo==4.20.1
+neo4j==6.4.1
+aiokafka==0.15.0

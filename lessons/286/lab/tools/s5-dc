@@ -1,0 +1,4 @@
+#!/bin/bash
+# s5-dc <compose arguments>: docker compose on stage 5's own project, "pipelines" (compose.pipelines.yaml).
+# Stop everything with:  tools/s5-dc --profile '*' stop   (a plain "stop" leaves the services of profiles running).
+cd "$(dirname "$0")/.." && exec docker compose -f compose.pipelines.yaml "$@"

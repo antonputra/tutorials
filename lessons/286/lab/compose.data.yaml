@@ -1,0 +1,175 @@
+# Stage 6: a document database and a graph database (chapters 20 and 21).
+#
+# A Compose project of its own, "stage6", so that nothing here touches the shared lab of stages 4 and 5:
+#   docker compose -f compose.data.yaml up -d <service>...
+# Every service here is a "machine" with one CPU, as in compose.yaml. The ports are on 127.0.0.1 only.
+# Its own copy of the app and of the selling database (from the same image and the same schema and seed)
+# runs the frozen sale, so that stage 4's sales and numbers are never touched.
+
+name: stage6
+
+x-machine: &machine
+  cpus: 1.0
+  restart: "no"
+
+services:
+  # The selling database, a copy for this stage: the lab's own schema and seed.
+  s6-db:
+    <<: *machine
+    image: postgres:19.0
+    mem_limit: 1g
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_DB: tickets
+      POSTGRES_HOST_AUTH_METHOD: trust
+      TZ: America/New_York
+    command: >
+      postgres -c shared_buffers=256MB -c max_connections=100
+      -c shared_preload_libraries=pg_stat_statements -c work_mem=16MB
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./data:/data:ro
+      - s6-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U tickets -d tickets -h 127.0.0.1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # One copy of the app, the lab's own image, pointed at this stage's database. Carts live in the database.
+  s6-app:
+    <<: *machine
+    image: ${S6_APP_IMAGE:-tickets:lab}     # stage6-app:lab for the live sale: the lab's app/ built by stage 6
+    pull_policy: never
+    hostname: s6-app
+    mem_limit: 512m
+    ulimits:
+      nofile: 65536
+    ports:
+      - "127.0.0.1:8090:8000"
+    environment:
+      DATABASE_URL: postgresql://tickets@s6-db/tickets
+      DB_POOL: 10
+      CART_STORE: db
+      TICKETS: inline
+      SALES_FEED: ${S6_SALES_FEED:-off}
+      LOG_SERVERS: s6-log:9092
+      PAYMENTS_URL: http://s6-payments:9000
+      MAIL_URL: http://s6-mail:9000
+    depends_on:
+      s6-db:
+        condition: service_healthy
+
+  # The two outside companies, as the lab's stand-ins.
+  s6-payments:
+    <<: *machine
+    image: tickets-standin:lab
+    pull_policy: never
+    mem_limit: 256m
+    environment:
+      ROLE: payments
+  s6-mail:
+    <<: *machine
+    image: tickets-standin:lab
+    pull_policy: never
+    mem_limit: 256m
+    environment:
+      ROLE: mail
+
+  # The document database: event pages as documents.
+  s6-mongo:
+    <<: *machine
+    image: mongo:9.0.8
+    mem_limit: 1g
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25", "--bind_ip_all"]
+    volumes:
+      - s6-mongo:/data/db
+
+  # A small page server of this stage: an event's page read from the document database, as JSON.
+  s6-pages:
+    <<: *machine
+    image: stage6-tools:lab
+    build: ./data/tools
+    pull_policy: never
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:8091:8000"
+    environment:
+      MONGO_URL: mongodb://s6-mongo:27017
+      DATABASE_URL: postgresql://tickets@s6-db/tickets
+    command: ["uvicorn", "pages_app:app", "--app-dir", "/data", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    volumes:
+      - ./data:/data:ro
+    depends_on:
+      - s6-mongo
+
+  # The graph database: buyers, cards, devices and addresses.
+  s6-graph:
+    <<: *machine
+    image: neo4j:2026.10.2-community
+    mem_limit: 2g
+    environment:
+      NEO4J_AUTH: none
+      NEO4J_server_memory_heap_initial__size: 768m
+      NEO4J_server_memory_heap_max__size: 768m
+      NEO4J_server_memory_pagecache_size: 512m
+      NEO4J_server_jvm_additional: -XX:ActiveProcessorCount=1
+      NEO4J_dbms_usage__report_enabled: "false"
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    volumes:
+      - s6-graph:/data
+      - ./data/import:/import:ro
+
+  # The event log, a copy for this stage, used only when stage 4's is not running.
+  s6-log:
+    <<: *machine
+    image: apache/kafka:4.4.0
+    mem_limit: 1g
+    hostname: s6-log
+    profiles: [log]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://s6-log:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@s6-log:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  # The stage's scripts: the history's maker, the timed questions, the reader of sales. Run on demand:
+  #   docker compose -f compose.data.yaml run --rm s6-tools python /data/<script>.py ...
+  s6-tools:
+    <<: *machine
+    image: stage6-tools:lab
+    pull_policy: never
+    profiles: [tools]
+    mem_limit: 1g
+    environment:
+      MONGO_URL: mongodb://s6-mongo:27017
+      DATABASE_URL: postgresql://tickets@s6-db/tickets
+      HISTORY_URL: postgresql://tickets@s6-db/history
+      GRAPH_URL: bolt://s6-graph:7687
+    working_dir: /data
+    volumes:
+      - ./data:/data
+
+volumes:
+  s6-db:
+  s6-mongo:
+  s6-graph:

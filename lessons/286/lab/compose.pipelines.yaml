@@ -1,0 +1,309 @@
+# Stage 5: a warehouse, a scheduled pipeline, batch and stream processing (chapters 16 to 19).
+#
+# A Compose project of its own, "pipelines", so that nothing here touches the shared lab of stages 4 and 5's sales:
+#   docker compose -f compose.pipelines.yaml up -d <service>...
+# Every service is a "machine" with one CPU, as in compose.yaml, and a memory limit. Each heavy tool is started for
+# its run and stopped after it: the computer has 7.7 GB for Docker. Ports are on 127.0.0.1 only.
+
+name: pipelines
+
+x-machine: &machine
+  cpus: 1.0
+  restart: "no"
+
+# A shard: the lab's selling database (its schema and seed), keeping only its own events' seats (db/init/05-shard.sh,
+# the app's split: event % 4), and years of orders from pipelines/history.py.
+x-shard: &shard
+  <<: *machine
+  image: postgres:19.0
+  mem_limit: 1g
+  shm_size: 256m
+  command: >
+    postgres -c shared_buffers=256MB -c max_connections=100
+    -c shared_preload_libraries=pg_stat_statements -c max_wal_size=4GB
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -q -U tickets -d tickets -h 127.0.0.1"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+x-shard-env: &shard-env
+  POSTGRES_USER: tickets
+  POSTGRES_DB: tickets
+  POSTGRES_HOST_AUTH_METHOD: trust
+  TZ: America/New_York
+  SHARDS: 4
+
+x-pipe-env: &pipe-env
+  PIPE_SHARDS: p-shard0,p-shard1,p-shard2,p-shard3
+  PIPE_FILES: http://p-files:8333
+  PIPE_WAREHOUSE: http://p-warehouse:8123
+
+x-spark: &spark
+  <<: *machine
+  image: apache/spark:4.3.0-scala2.13-java17-python3-ubuntu
+  profiles: [spark]
+  volumes:
+    # S3A for Spark 4.3.0, which is built on Hadoop 3.5.0: hadoop-aws must be the same version, with the AWS SDK's
+    # bundle that Spark's own pom names (the sources, part 1), and a third jar the sources did not name: hadoop-aws
+    # 3.5.0 needs Amazon's analytics accelerator (analyticsaccelerator-s3 1.3.1, the version in Hadoop 3.5.0's own
+    # pom), or the first read fails with NoClassDefFoundError. Downloaded into pipelines/jars/, outside Git.
+    - ./pipelines/jars/hadoop-aws-3.5.0.jar:/opt/spark/jars/hadoop-aws-3.5.0.jar:ro
+    - ./pipelines/jars/analyticsaccelerator-s3-1.3.1.jar:/opt/spark/jars/analyticsaccelerator-s3-1.3.1.jar:ro
+    - ./pipelines/jars/bundle-2.35.4.jar:/opt/spark/jars/bundle-2.35.4.jar:ro
+    - ./pipelines:/pipelines:ro
+
+x-flink: &flink
+  <<: *machine
+  image: flink:2.3.0-java21
+  profiles: [flink]
+  mem_limit: 1280m
+  environment:
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: p-flink-jm
+      jobmanager.memory.process.size: 1024m
+      taskmanager.memory.process.size: 1024m
+      taskmanager.numberOfTaskSlots: 1
+      parallelism.default: 1
+      execution.checkpointing.dir: file:///checkpoints
+      rest.address: p-flink-jm
+  volumes:
+    - ./pipelines/jars/flink-sql-connector-kafka-5.1.0-2.3.jar:/opt/flink/lib/flink-sql-connector-kafka-5.1.0-2.3.jar:ro
+    - ./pipelines/flink:/flink:ro
+    - p-checkpoints:/checkpoints
+
+services:
+  # --- the source: four shards ---
+  p-shard0:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 0}
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./db/init/05-shard.sh:/docker-entrypoint-initdb.d/05-shard.sh:ro
+      - p-shard0:/var/lib/postgresql
+  p-shard1:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 1}
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./db/init/05-shard.sh:/docker-entrypoint-initdb.d/05-shard.sh:ro
+      - p-shard1:/var/lib/postgresql
+  p-shard2:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 2}
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./db/init/05-shard.sh:/docker-entrypoint-initdb.d/05-shard.sh:ro
+      - p-shard2:/var/lib/postgresql
+  p-shard3:
+    <<: *shard
+    environment: {<<: *shard-env, SHARD: 3}
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/init/04-statements.sql:/docker-entrypoint-initdb.d/04-statements.sql:ro
+      - ./db/init/05-shard.sh:/docker-entrypoint-initdb.d/05-shard.sh:ro
+      - p-shard3:/var/lib/postgresql
+
+  # --- the file store: SeaweedFS with its S3 gateway, no keys, on this project's network only ---
+  p-files:
+    <<: *machine
+    image: chrislusf/seaweedfs:4.55
+    # 768m at first: with three Spark executors reading and writing at once it reached its limit 339,201 times and
+    # its volume server stopped answering for 15 s (capture 611). 1.5 GB since.
+    mem_limit: 1536m
+    command: server -dir=/data -s3 -s3.port=8333 -master.volumeSizeLimitMB=1024 -volume.max=0
+    volumes:
+      - p-files:/data
+
+  # --- the warehouse: ClickHouse ---
+  p-warehouse:
+    <<: *machine
+    image: clickhouse/clickhouse-server:26.8.46.6
+    profiles: [warehouse]
+    mem_limit: 2g
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: 1      # the default user, no password, on this project's network only
+    ulimits:
+      nofile: 262144
+    volumes:
+      - p-warehouse:/var/lib/clickhouse
+      - ./pipelines/sql:/sql:ro
+
+  # --- the event log: Kafka, a copy for this stage ---
+  p-log:
+    <<: *machine
+    image: apache/kafka:4.4.0
+    profiles: [log]
+    mem_limit: 1g
+    hostname: p-log
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://p-log:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@p-log:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  # --- the scheduler: Airflow in one container (airflow standalone, for a lab, as its quick start says) ---
+  p-airflow:
+    <<: *machine
+    image: apache/airflow:3.4.0
+    profiles: [airflow]
+    mem_limit: 3g
+    command: standalone
+    environment:
+      <<: *pipe-env
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /pipelines/dags
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: America/New_York
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: 10
+      PYTHONDONTWRITEBYTECODE: 1
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ./pipelines:/pipelines:ro
+      - p-airflow:/opt/airflow
+
+  # --- batch processing: a Spark cluster of one master and up to three workers, one CPU each ---
+  p-spark-master:
+    <<: *spark
+    mem_limit: 768m
+    hostname: p-spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host p-spark-master
+  p-spark-worker1: &spark-worker
+    <<: *spark
+    mem_limit: 1536m
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker --cores 1 --memory 1g spark://p-spark-master:7077
+    depends_on: [p-spark-master]
+  p-spark-worker2: *spark-worker
+  p-spark-worker3: *spark-worker
+  # The driver: where spark-submit runs and the job's plan is made. One CPU like the others.
+  p-spark-driver:
+    <<: *spark
+    mem_limit: 1536m
+    hostname: p-spark-driver
+    command: sleep infinity
+
+  # --- stream processing: Flink, a job manager and two task managers of one slot each ---
+  p-flink-init:
+    image: flink:2.3.0-java21
+    profiles: [flink]
+    user: root
+    command: chown -R flink:flink /checkpoints
+    volumes:
+      - p-checkpoints:/checkpoints
+  p-flink-jm:
+    <<: *flink
+    hostname: p-flink-jm
+    command: jobmanager
+    ports:
+      - "127.0.0.1:18081:8081"     # Flink's REST API and page
+    depends_on:
+      p-flink-init:
+        condition: service_completed_successfully
+  p-flink-tm1: &flink-tm
+    <<: *flink
+    command: taskmanager
+    depends_on: [p-flink-jm]
+  p-flink-tm2: *flink-tm
+
+  # --- the app, a copy of the lab's own (app/ built as tickets:pipelines), on the four shards, writing to p-log ---
+  p-app:
+    <<: *machine
+    image: tickets:pipelines
+    pull_policy: never
+    profiles: [sale]
+    hostname: p-app
+    mem_limit: 512m
+    ulimits:
+      nofile: 65536
+    ports:
+      - "127.0.0.1:8095:8000"
+    environment:
+      DATABASE_URL: postgresql://tickets@p-shard0/tickets
+      SHARD_URLS: postgresql://tickets@p-shard0/tickets,postgresql://tickets@p-shard1/tickets,postgresql://tickets@p-shard2/tickets,postgresql://tickets@p-shard3/tickets
+      DB_POOL: 10
+      CART_STORE: memory
+      TICKETS: inline
+      SALES_FEED: log
+      LOG_SERVERS: p-log:9092
+      PAYMENTS_URL: http://p-payments:9000
+      MAIL_URL: http://p-mail:9000
+  p-payments:
+    <<: *machine
+    image: tickets-standin:lab
+    pull_policy: never
+    profiles: [sale]
+    mem_limit: 256m
+    environment:
+      ROLE: payments
+  p-mail:
+    <<: *machine
+    image: tickets-standin:lab
+    pull_policy: never
+    profiles: [sale]
+    mem_limit: 256m
+    environment:
+      ROLE: mail
+  # The lab's own small reader (app/tickets/reader.py), counting sales in its memory.
+  p-reader:
+    <<: *machine
+    image: tickets:pipelines
+    pull_policy: never
+    profiles: [sale]
+    mem_limit: 256m
+    command: python -m tickets.reader fraud
+    environment:
+      SALES_FEED: log
+      LOG_SERVERS: p-log:9092
+
+  # --- tools, run on demand ---
+  p-tools:
+    image: pipelines-tools:lab
+    build: ./pipelines/tools
+    pull_policy: never
+    profiles: [tools]
+    cpus: 4.0                     # the history's maker writes the four shards at once; not one of the story's machines
+    mem_limit: 1g
+    environment:
+      <<: *pipe-env
+    working_dir: /pipelines
+    volumes:
+      - ./pipelines:/pipelines:ro
+  p-crowd:
+    image: grafana/k6:2.4.0
+    profiles: [tools]
+    volumes:
+      - ./load:/load:ro
+    environment:
+      BASE: http://p-app:8000
+
+volumes:
+  p-shard0:
+  p-shard1:
+  p-shard2:
+  p-shard3:
+  p-files:
+  p-warehouse:
+  p-airflow:
+  p-checkpoints:

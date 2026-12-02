@@ -1,0 +1,84 @@
+# Stage 3: the app's copies move into a Kubernetes cluster. Everything else stays where it was,
+# and joins the cluster's network so the copies can reach it by name.
+#
+# Used together with compose.yaml:  COMPOSE_FILE=compose.yaml:compose.kube.yaml  (the step's .env sets it)
+
+services:
+  # kind and kubectl, run on demand:  docker compose run --rm kube kubectl get pods
+  kube:
+    build: ./kube
+    image: tickets-kube:lab
+    profiles: [tools]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/lab
+      - kubeconfig:/kube
+    networks: [default, kind]
+
+  lb:
+    networks: [default, kind]
+  db:
+    networks: [default, kind]
+  db-standby:
+    networks: [default, kind]
+  pooler:
+    networks: [default, kind]
+  cache:
+    networks: [default, kind]
+  queue:
+    networks: [default, kind]
+  log:
+    networks: [default, kind]
+  payments:
+    networks: [default, kind]
+  mail:
+    networks: [default, kind]
+  crowd:
+    networks: [default, kind]
+
+  # Step 7: seeing inside. Two small programs that turn the database's and the cache's own counts into numbers
+  # Prometheus can read, a dashboard, and a tracing tool.
+  db-numbers:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+    profiles: [watch]
+    mem_limit: 128m
+    environment:
+      DATA_SOURCE_NAME: postgresql://tickets@db:5432/tickets?sslmode=disable
+    networks: [default, kind]
+  cache-numbers:
+    image: oliver006/redis_exporter:v1.99.0
+    profiles: [watch]
+    mem_limit: 128m
+    environment:
+      REDIS_ADDR: redis://cache:6379
+    networks: [default, kind]
+  dashboard:
+    image: grafana/grafana:13.3.2
+    profiles: [watch]
+    mem_limit: 384m
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/the-sale.json
+    ports:
+      - "127.0.0.1:3300:3000"       # the dashboard
+    volumes:
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+    networks: [default, kind]
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    profiles: [watch]
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:16686:16686"     # the tracing tool's own page
+    networks: [default, kind]
+
+networks:
+  kind:
+    external: true
+    name: kind
+
+volumes:
+  kubeconfig:

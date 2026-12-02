@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""A stand-in for a second program on the same machine as the app and the database. It is not a real report:
+it reads no file and asks the database nothing. All it does to its neighbors is use the machine.
+
+  sales-report memory [MB]    keeps taking memory, MB megabytes each second (100), writes every byte of it and
+                              never gives any back, until something stops it
+  sales-report pile [MB] [COPIES] [SECONDS]
+                              a job that is started again and again and never finishes: COPIES new copies of
+                              itself each second (10), each keeps MB megabytes (10) and waits. After SECONDS
+                              seconds (60) every copy that is still there ends
+  sales-report cpu [SECONDS]  keeps one CPU busy for SECONDS seconds (60) and takes no memory
+  sales-report disk [MB]      keeps writing one file, /var/tmp/sales-report.export, MB megabytes each second (400),
+                              until the disk has no room left. Then it stops, and the file stays where it is
+"""
+import hashlib
+import os
+import sys
+import time
+
+
+def memory(rate: int) -> None:
+    kept = []                    # never emptied: this is the leak
+    taken = 0
+    started = time.monotonic()
+    print(f"sales-report: taking {rate} MB of memory a second, and keeping it", flush=True)
+    while True:
+        kept.append(b"r" * (10 << 20))            # 10 MB more, every byte written
+        taken += 10
+        if taken % 100 == 0:
+            print(f"sales-report: {taken:,} MB after {time.monotonic() - started:.1f} s", flush=True)
+        ahead = taken / rate - (time.monotonic() - started)
+        if ahead > 0:
+            time.sleep(ahead)
+
+
+def pile(each: int, rate: int, seconds: float) -> None:
+    started = time.monotonic()
+    end = started + seconds
+    copies = 0
+    print(f"sales-report: {rate} new copies a second, each keeps {each} MB and waits", flush=True)
+    while time.monotonic() < end:
+        if os.fork() == 0:                         # a new copy: it takes its memory and waits for the end
+            kept = b"r" * (each << 20)
+            time.sleep(max(0.0, end - time.monotonic()))
+            os._exit(0 if kept else 1)
+        copies += 1
+        if copies % (rate * 2) == 0:
+            print(f"sales-report: {copies:,} copies started, {copies * each:,} MB asked for, "
+                  f"after {time.monotonic() - started:.1f} s", flush=True)
+        ahead = copies / rate - (time.monotonic() - started)
+        if ahead > 0:
+            time.sleep(ahead)
+    print(f"sales-report: the end, {copies:,} copies were started", flush=True)
+
+
+def cpu(seconds: float) -> None:
+    block = b"r" * (1 << 20)
+    started = time.monotonic()
+    rounds = 0
+    print(f"sales-report: keeping one CPU busy for {seconds:.0f} s", flush=True)
+    while time.monotonic() - started < seconds:
+        hashlib.sha256(block).digest()
+        rounds += 1
+    print(f"sales-report: done, {rounds:,} rounds in {time.monotonic() - started:.1f} s", flush=True)
+
+
+def disk(rate: int, path: str = "/var/tmp/sales-report.export") -> None:
+    block = b"r" * (10 << 20)
+    written = 0
+    started = time.monotonic()
+    print(f"sales-report: writing {rate} MB a second to {path}", flush=True)
+    try:
+        with open(path, "wb", buffering=0) as out:
+            while True:
+                done = out.write(block)
+                if done < len(block):                 # the disk took only a part: the next write says why
+                    out.write(block[done:])
+                written += 10
+                if written % 500 == 0:
+                    print(f"sales-report: {written:,} MB after {time.monotonic() - started:.1f} s", flush=True)
+                ahead = written / rate - (time.monotonic() - started)
+                if ahead > 0:
+                    time.sleep(ahead)
+    except OSError as error:
+        print(f"sales-report: stopped after {written:,} MB and {time.monotonic() - started:.1f} s: {error}", flush=True)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    what = sys.argv[1] if len(sys.argv) > 1 else "memory"
+    if what == "memory":
+        memory(int(sys.argv[2]) if len(sys.argv) > 2 else 100)
+    elif what == "pile":
+        numbers = [float(a) for a in sys.argv[2:5]] + [10, 10, 60][len(sys.argv[2:5]):]
+        pile(int(numbers[0]), int(numbers[1]), numbers[2])
+    elif what == "cpu":
+        cpu(float(sys.argv[2]) if len(sys.argv) > 2 else 60)
+    elif what == "disk":
+        disk(int(sys.argv[2]) if len(sys.argv) > 2 else 400)
+    else:
+        sys.exit(__doc__)
