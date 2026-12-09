@@ -1,0 +1,17 @@
+# A kubeconfig that points at no cluster: nothing listens on this address.
+# It lets the Kubernetes MCP server start so that its tools can be counted, without touching a real cluster.
+apiVersion: v1
+kind: Config
+clusters:
+  - name: no-cluster
+    cluster:
+      server: https://127.0.0.1:1
+contexts:
+  - name: no-cluster
+    context:
+      cluster: no-cluster
+      user: nobody
+current-context: no-cluster
+users:
+  - name: nobody
+    user: {}

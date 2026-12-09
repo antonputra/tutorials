@@ -204,3 +204,4 @@
 - [284 - Docker Explained: How Containers Actually Work (Try It Yourself)](../lessons/284)
 - [285 - How AI Agents Actually Work: Build One From Scratch (Try It Yourself)](../lessons/285)
 - [286 - Backend Architecture Explained: From One Server to AI Agents (Try It Yourself)](../lessons/286)
+- [287 - MCP Servers Explained: Why Not Just Use the API? (Try It Yourself)](../lessons/287)

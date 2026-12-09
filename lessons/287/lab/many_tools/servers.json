@@ -1,0 +1,15 @@
+{
+  "note": "Servers that run on your own machine with no account. Each one is started only to ask which tools it has; no tool is called. The versions are the ones this lab counted on 6 Dec 2026.",
+  "servers": [
+    {"name": "Support tools, by hand (this lab)", "command": "python3", "args": ["by_hand/server.py"]},
+    {"name": "Filesystem (reference server)", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.2", "api"]},
+    {"name": "Git (reference server)", "command": "uvx", "args": ["mcp-server-git==2026.12.5"]},
+    {"name": "Fetch (reference server)", "command": "uvx", "args": ["mcp-server-fetch==2026.12.5"]},
+    {"name": "Time (reference server)", "command": "uvx", "args": ["mcp-server-time==2026.12.5"]},
+    {"name": "Everything (reference test server)", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything@2.4.1"]},
+    {"name": "Playwright MCP (Microsoft)", "command": "npx", "args": ["-y", "@playwright/mcp@0.0.86", "--headless", "--isolated"]},
+    {"name": "Chrome DevTools MCP (Google)", "command": "npx", "args": ["-y", "chrome-devtools-mcp@1.15.0", "--headless", "--isolated"]},
+    {"name": "DBHub (Bytebase)", "command": "npx", "args": ["-y", "@bytebase/dbhub@2.1.0", "--transport", "stdio", "--demo"]},
+    {"name": "Kubernetes MCP server", "command": "npx", "args": ["-y", "kubernetes-mcp-server@0.1.3"], "env": {"KUBECONFIG": "many_tools/no-cluster.yaml"}}
+  ]
+}
