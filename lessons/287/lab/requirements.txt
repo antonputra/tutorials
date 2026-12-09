@@ -1,0 +1,4 @@
+# The official MCP SDK for Python, for everything in sdk/, copies/ and many_tools/.
+mcp==2.3.0
+# OpenAI's public tokenizer, for many_tools/count.py only.
+tiktoken==0.14.0

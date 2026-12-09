@@ -1,0 +1,16 @@
+{
+  "note": "Made up for the lab. The events are two of the ticket seller's events in the backend video's lab. Two buyers were charged twice: the same seat, paid on two orders.",
+  "events": [
+    {"id": 2, "name": "Theater show", "venue": "Maple Street Theater", "starts_at": "2027-01-15T20:00:00-05:00", "price_cents": 4500},
+    {"id": 3, "name": "Arena show", "venue": "Lakeshore Arena", "starts_at": "2027-03-12T20:00:00-05:00", "price_cents": 8900}
+  ],
+  "orders": [
+    {"id": 48213, "email": "dana.whitfield@example.com", "event": 2, "seat": 1412, "status": "paid", "paid_at": "2026-12-04T10:02:11-05:00", "ticket_sent": true},
+    {"id": 48219, "email": "dana.whitfield@example.com", "event": 2, "seat": 1412, "status": "paid", "paid_at": "2026-12-04T10:03:40-05:00", "ticket_sent": true},
+    {"id": 48377, "email": "marcus.bell@example.com", "event": 2, "seat": 87, "status": "paid", "paid_at": "2026-12-04T10:05:02-05:00", "ticket_sent": false},
+    {"id": 48402, "email": "priya.nair@example.com", "event": 3, "seat": 9021, "status": "failed", "paid_at": null, "ticket_sent": false},
+    {"id": 48403, "email": "priya.nair@example.com", "event": 3, "seat": 9021, "status": "paid", "paid_at": "2026-12-04T10:06:18-05:00", "ticket_sent": true},
+    {"id": 48560, "email": "leo.fischer@example.com", "event": 3, "seat": 311, "status": "paid", "paid_at": "2026-12-04T10:09:55-05:00", "ticket_sent": true},
+    {"id": 48561, "email": "leo.fischer@example.com", "event": 3, "seat": 311, "status": "paid", "paid_at": "2026-12-04T10:09:57-05:00", "ticket_sent": true}
+  ]
+}

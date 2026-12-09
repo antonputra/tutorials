@@ -1,0 +1,9 @@
+# Every text file keeps LF line endings, a Windows checkout too: the lab's scripts run in a Unix shell.
+* text=auto eol=lf
+# The maintainers' notes and the scripts that made the page's captures stay out of the tutorials copy (templates/exercise/README.md in the kit).
+BUILD.md export-ignore
+cap.sh export-ignore
+captures.sh export-ignore
+captures-2.sh export-ignore
+captures-3.sh export-ignore
+captures-4.sh export-ignore
