@@ -1,0 +1,2 @@
+# Every text file keeps LF line endings, a Windows checkout too.
+* text=auto eol=lf
