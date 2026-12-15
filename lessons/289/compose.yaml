@@ -1,0 +1,9 @@
+# One container, and the small network inside it.
+name: netlab-exercise
+services:
+  netlab:
+    build: .
+    hostname: netlab
+    privileged: true      # the exercise makes network namespaces: the computers of the small network
+    network_mode: none    # no network of its own: nothing leaves the container
+    init: true

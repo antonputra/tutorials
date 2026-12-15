@@ -1,0 +1,8 @@
+; The root zone of the small internet. The real one has about 1,400 lines like the "com" line.
+$TTL 86400
+@                  IN SOA  root-dns.example. hostmaster.example. ( 2026121301 1800 900 604800 86400 )
+@                  IN NS   root-dns.example.
+root-dns.example.  IN A    192.0.2.10
+; who answers for "com"
+com.               IN NS   com-dns.example.
+com-dns.example.   IN A    192.0.2.20

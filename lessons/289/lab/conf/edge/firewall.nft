@@ -1,0 +1,15 @@
+# The company's firewall, on its edge router. A packet that comes in from the provider and
+# that nobody asked for is dropped, with no answer. Two doors stay open: the site and the name server.
+table inet firewall {
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept                    # answers to what was let through
+        iifname != "uplink" accept                             # what the company's own machines send out
+
+        ip daddr 203.0.113.10 tcp dport 443 accept             # the site, HTTPS only
+        ip daddr 203.0.113.2 meta l4proto { tcp, udp } th dport 53 accept   # the name server
+
+        counter comment "everything else from outside: dropped"
+    }
+}

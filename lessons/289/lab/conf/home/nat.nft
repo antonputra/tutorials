@@ -1,0 +1,8 @@
+# The home router's NAT: every packet that leaves through the wan card gets the router's
+# own public address as its source. The kernel keeps the table that undoes it for the answers.
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "wan" masquerade
+    }
+}

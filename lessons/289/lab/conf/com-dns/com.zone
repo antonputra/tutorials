@@ -1,0 +1,7 @@
+; The "com" zone of the small internet. The real one has one such pair of lines for every .com name.
+$TTL 86400
+@                  IN SOA  com-dns.example. hostmaster.example. ( 2026121301 1800 900 604800 86400 )
+@                  IN NS   com-dns.example.
+; who answers for example.com
+example.com.       IN NS   ns1.example.com.
+ns1.example.com.   IN A    203.0.113.2

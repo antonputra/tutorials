@@ -1,0 +1,8 @@
+README.md
+compose.yaml
+Dockerfile
+.dockerignore
+.gitignore
+.gitattributes
+out
+site

@@ -1,0 +1,9 @@
+# One container, and the whole small internet inside it.
+name: netlab
+services:
+  netlab:
+    build: .
+    hostname: netlab
+    privileged: true      # the lab makes network namespaces: the computers of the small internet
+    network_mode: none    # no network of its own: nothing leaves the container
+    init: true
