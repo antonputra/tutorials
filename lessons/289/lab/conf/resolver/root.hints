@@ -1,0 +1,3 @@
+; Where the root is. A resolver is born knowing this, and nothing else.
+.                  3600000 IN NS  root-dns.example.
+root-dns.example.  3600000 IN A   192.0.2.10

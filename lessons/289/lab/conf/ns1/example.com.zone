@@ -1,0 +1,6 @@
+; The ticket seller's own zone. Only this server knows where the site is.
+$TTL 300
+@        IN SOA  ns1.example.com. hostmaster.example.com. ( 2026121301 1800 900 604800 300 )
+@        IN NS   ns1.example.com.
+ns1      IN A    203.0.113.2
+tickets  IN A    203.0.113.10
