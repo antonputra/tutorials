@@ -475,12 +475,17 @@ def lab_check(request: Request):
     """Mission 9: what every signed-in dashboard session gets from the Status API right now."""
     if not admin(request):
         return JSONResponse({"error": "lab admin only"}, status_code=403)
+    keys = list(dict.fromkeys(store.scan_iter("session:*")))
+    if not keys:
+        return []
+    now = time.time()
     results = []
-    for key in store.scan_iter("session:*"):
-        session_id = key.split(":", 1)[1]
-        raw = store.get(key)
-        if raw and json.loads(raw)["expires"] > time.time():
-            record = json.loads(raw)
+    for key, raw in zip(keys, store.mget(keys)):
+        if not raw:
+            continue
+        record = json.loads(raw)
+        if record["expires"] > now:
+            session_id = key.split(":", 1)[1]
             result = tracking_status(session_id, record, [])
             results.append({"session_id": short(session_id), "user": record["user"], **result})
     return results
